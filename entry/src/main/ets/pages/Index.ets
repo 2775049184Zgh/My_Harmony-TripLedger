@@ -94,7 +94,6 @@ struct Index {
   @State private sheetInitialVoiceText: string = '';
   @State private editingBill: BillRecord | null = null;
   @State private isFabVoiceListening: boolean = false;
-  @State private fabMicBreathScale: number = 1.0;
 
   // 记账/报销成功时的原生 ArkUI Particle 欢庆动效状态
   @State private saveBurstId: number = 0;
@@ -239,32 +238,15 @@ struct Index {
   }
 
   private stopFabVoiceVisualState(): void {
-    if (!this.isFabVoiceListening && this.fabMicBreathScale === 1.0) {
+    if (!this.isFabVoiceListening) {
       return;
     }
     try {
       this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
         this.isFabVoiceListening = false;
-        this.fabMicBreathScale = 1.0;
       });
     } catch (_err) {
       this.isFabVoiceListening = false;
-      this.fabMicBreathScale = 1.0;
-    }
-  }
-
-  private startFabMicBreathAnimation(): void {
-    try {
-      this.getUIContext().animateTo({
-        duration: 520,
-        iterations: -1,
-        playMode: PlayMode.Alternate,
-        curve: Curve.EaseInOut
-      }, () => {
-        this.fabMicBreathScale = 1.16;
-      });
-    } catch (_err) {
-      // ignore
     }
   }
 
@@ -285,7 +267,6 @@ struct Index {
     } catch (_err) {
       this.isFabVoiceListening = true;
     }
-    this.startFabMicBreathAnimation();
 
     SpeechService.getInstance().startVoiceRecognition(hostContext, {
       onPartialResult: (_text: string) => {
@@ -938,38 +919,41 @@ struct Index {
           .hitTestBehavior(HitTestMode.None)
       }
 
-      // 右下角悬浮圆形「+」记账按钮（轻点弹窗记账；长按原地变麦克风+脉冲动效，松手后弹窗回填）
+      // 右下角悬浮圆形「+」记账按钮（平时完全静止；长按原地变麦克风+轻柔光环，松手后弹窗回填）
       Stack({ alignContent: Alignment.Center }) {
         if (this.isFabVoiceListening) {
           VoicePulseRings({
             baseSize: 50,
             ringRadius: 25,
             ringColor: '#EF4444',
-            maxScale: 1.85
+            maxScale: 1.48
           })
         }
 
         Button() {
-          Image(this.isFabVoiceListening ? $r('app.media.ic_mic') : $r('app.media.ic_plus'))
-            .width(22)
-            .height(22)
-            .fillColor('#FFFFFF')
-            .scale({
-              x: this.isFabVoiceListening ? this.fabMicBreathScale : 1.0,
-              y: this.isFabVoiceListening ? this.fabMicBreathScale : 1.0
-            })
+          if (this.isFabVoiceListening) {
+            Image($r('app.media.ic_mic'))
+              .width(22)
+              .height(22)
+              .fillColor('#FFFFFF')
+          } else {
+            Image($r('app.media.ic_plus'))
+              .width(22)
+              .height(22)
+              .fillColor('#FFFFFF')
+          }
         }
         .type(ButtonType.Circle)
         .width(50)
         .height(50)
         .backgroundColor(this.isFabVoiceListening ? '#EF4444' : '#1677FF')
         .scale({
-          x: this.isFabVoiceListening ? 1.12 : 1.0,
-          y: this.isFabVoiceListening ? 1.12 : 1.0
+          x: this.isFabVoiceListening ? 1.06 : 1.0,
+          y: this.isFabVoiceListening ? 1.06 : 1.0
         })
         .shadow({
-          radius: this.isFabVoiceListening ? 22 : 18,
-          color: this.isFabVoiceListening ? '#59EF4444' : '#4D1677FF',
+          radius: this.isFabVoiceListening ? 20 : 18,
+          color: this.isFabVoiceListening ? '#4DEF4444' : '#4D1677FF',
           offsetX: 0,
           offsetY: 7
         })

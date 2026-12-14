@@ -232,7 +232,6 @@ export struct AddBillSheet {
   @State private splitStrategy: ReimburseSplitStrategy = ReimburseSplitStrategy.AUTO_OFFSET;
   @State private customPrincipalInput: string = '';
   @State private isVoiceListening: boolean = false;
-  @State private micBreathScale: number = 1.0;
 
   private isMicLongPressing: boolean = false;
   private suppressNextMicClick: boolean = false;
@@ -297,33 +296,15 @@ export struct AddBillSheet {
   }
 
   private setVoiceVisualState(listening: boolean): void {
+    if (this.isVoiceListening === listening) {
+      return;
+    }
     try {
       this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseOut }, () => {
         this.isVoiceListening = listening;
-        if (!listening) {
-          this.micBreathScale = 1.0;
-        }
       });
     } catch (_err) {
       this.isVoiceListening = listening;
-      if (!listening) {
-        this.micBreathScale = 1.0;
-      }
-    }
-
-    if (listening) {
-      try {
-        this.getUIContext().animateTo({
-          duration: 520,
-          iterations: -1,
-          playMode: PlayMode.Alternate,
-          curve: Curve.EaseInOut
-        }, () => {
-          this.micBreathScale = 1.16;
-        });
-      } catch (_err) {
-        // ignore
-      }
     }
   }
 
@@ -973,14 +954,14 @@ export struct AddBillSheet {
             this.remark = val;
           })
 
-        // 系统离线语音记账话筒按钮（支持轻点切换与长按松手，同款脉冲呼吸动效）
+        // 系统离线语音记账话筒按钮（支持轻点切换与长按松手，轻柔光环动效）
         Stack({ alignContent: Alignment.Center }) {
           if (this.isVoiceListening) {
             VoicePulseRings({
               baseSize: 38,
               ringRadius: 11,
               ringColor: '#EF4444',
-              maxScale: 1.55
+              maxScale: 1.42
             })
           }
 
@@ -989,18 +970,14 @@ export struct AddBillSheet {
               .width(18)
               .height(18)
               .fillColor(this.isVoiceListening ? '#FFFFFF' : '#1677FF')
-              .scale({
-                x: this.isVoiceListening ? this.micBreathScale : 1.0,
-                y: this.isVoiceListening ? this.micBreathScale : 1.0
-              })
           }
           .width(38)
           .height(38)
           .borderRadius(11)
           .backgroundColor(this.isVoiceListening ? '#EF4444' : '#EDF4FF')
           .scale({
-            x: this.isVoiceListening ? 1.08 : 1.0,
-            y: this.isVoiceListening ? 1.08 : 1.0
+            x: this.isVoiceListening ? 1.05 : 1.0,
+            y: this.isVoiceListening ? 1.05 : 1.0
           })
           .border({ width: 0.8, color: this.isVoiceListening ? '#EF4444' : '#BFDBFE' })
           .shadow({
