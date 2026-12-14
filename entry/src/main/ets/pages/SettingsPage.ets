@@ -201,7 +201,7 @@ export struct SettingsPage {
             '#1677FF',
             '#EDF4FF',
             '长按 + 号直接语音记账',
-            '系统离线语音识别，松开自动解析填表',
+            '按住 + 号直接说话，松开自动弹窗填表',
             this.dashboard.appSettings.longPressVoiceEnabled,
             (checked: boolean) => {
               if (checked !== this.dashboard.appSettings.longPressVoiceEnabled) {

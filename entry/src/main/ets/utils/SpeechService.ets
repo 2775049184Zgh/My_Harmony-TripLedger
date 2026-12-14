@@ -28,10 +28,12 @@ export class SpeechService {
   private latestRecognizedText: string = '';
   private isListening: boolean = false;
   private isStarting: boolean = false;
+  private stopRequestedWhileStarting: boolean = false;
   private hasDeliveredFinal: boolean = false;
   private activeCallbacks: VoiceRecognitionCallbacks | null = null;
   private sessionSeq: number = 0;
   private sessionGeneration: number = 0;
+  private finishTimeoutTimer: number = -1;
 
   private constructor() {
   }
@@ -137,7 +139,15 @@ export class SpeechService {
     return true;
   }
 
+  private clearFinishTimeout(): void {
+    if (this.finishTimeoutTimer !== -1) {
+      clearTimeout(this.finishTimeoutTimer);
+      this.finishTimeoutTimer = -1;
+    }
+  }
+
   private deliverFinalOnce(callbacks: VoiceRecognitionCallbacks, text: string): void {
+    this.clearFinishTimeout();
     if (this.hasDeliveredFinal) {
       return;
     }
@@ -160,22 +170,37 @@ export class SpeechService {
       return;
     }
 
+    this.clearFinishTimeout();
     this.isStarting = true;
+    this.stopRequestedWhileStarting = false;
     this.sessionGeneration += 1;
     const myGeneration: number = this.sessionGeneration;
 
     try {
-      const hasMic: boolean = await this.requestMicrophonePermission(context);
+      const hadMicBefore: boolean = this.checkMicrophonePermissionSync();
+      const hasMic: boolean = hadMicBefore ? true : await this.requestMicrophonePermission(context);
       if (this.sessionGeneration !== myGeneration) {
         return;
       }
       if (!hasMic) {
+        callbacks.onStateChange(false);
         callbacks.onError('请先授予麦克风权限以使用语音记账');
+        return;
+      }
+      if (this.stopRequestedWhileStarting) {
+        callbacks.onStateChange(false);
+        if (!hadMicBefore) {
+          callbacks.onError('麦克风权限已开启，请重新按住说话');
+        }
         return;
       }
 
       const engine: speechRecognizer.SpeechRecognitionEngine = await this.ensureAsrEngine();
       if (this.sessionGeneration !== myGeneration) {
+        return;
+      }
+      if (this.stopRequestedWhileStarting) {
+        callbacks.onStateChange(false);
         return;
       }
 
@@ -211,6 +236,7 @@ export class SpeechService {
           }
           if (result.isLast) {
             this.isListening = false;
+            this.clearFinishTimeout();
             if (this.activeCallbacks !== null) {
               this.activeCallbacks.onStateChange(false);
               this.deliverFinalOnce(this.activeCallbacks, this.latestRecognizedText);
@@ -222,9 +248,10 @@ export class SpeechService {
             return;
           }
           this.isListening = false;
+          this.clearFinishTimeout();
           if (this.activeCallbacks !== null) {
             this.activeCallbacks.onStateChange(false);
-            if (!this.hasDeliveredFinal && this.latestRecognizedText.length > 0) {
+            if (!this.hasDeliveredFinal) {
               this.deliverFinalOnce(this.activeCallbacks, this.latestRecognizedText);
             }
           }
@@ -234,6 +261,7 @@ export class SpeechService {
             return;
           }
           this.isListening = false;
+          this.clearFinishTimeout();
           hilog.error(DOMAIN, TAG, 'ASR onError code=%{public}d msg=%{public}s', errorCode, errorMessage);
           if (this.activeCallbacks !== null) {
             this.activeCallbacks.onStateChange(false);
@@ -275,6 +303,7 @@ export class SpeechService {
     } catch (err) {
       if (this.sessionGeneration === myGeneration) {
         this.isListening = false;
+        this.clearFinishTimeout();
         const errMsg: string = err instanceof Error ? err.message : JSON.stringify(err);
         hilog.error(DOMAIN, TAG, 'startVoiceRecognition failed: %{public}s', errMsg);
         callbacks.onStateChange(false);
@@ -288,13 +317,45 @@ export class SpeechService {
   }
 
   public stopVoiceRecognition(): void {
+    if (this.isStarting && !this.isListening) {
+      this.stopRequestedWhileStarting = true;
+      return;
+    }
     if (!this.isListening || this.asrEngine === null || this.currentSessionId.length === 0) {
       this.isListening = false;
       return;
     }
+    const targetSessionId: string = this.currentSessionId;
+    this.clearFinishTimeout();
+    this.finishTimeoutTimer = setTimeout(() => {
+      this.finishTimeoutTimer = -1;
+      if (this.currentSessionId !== targetSessionId || !this.isListening) {
+        return;
+      }
+      if (this.asrEngine !== null) {
+        try {
+          this.asrEngine.cancel(targetSessionId);
+        } catch (_err) {
+          // ignore
+        }
+      }
+      this.isListening = false;
+      if (this.activeCallbacks !== null) {
+        this.activeCallbacks.onStateChange(false);
+        if (!this.hasDeliveredFinal) {
+          if (this.latestRecognizedText.length > 0) {
+            this.deliverFinalOnce(this.activeCallbacks, this.latestRecognizedText);
+          } else {
+            this.activeCallbacks.onError('未清晰识别到语音，请重试');
+          }
+        }
+      }
+    }, 1800);
+
     try {
-      this.asrEngine.finish(this.currentSessionId);
+      this.asrEngine.finish(targetSessionId);
     } catch (err) {
+      this.clearFinishTimeout();
       const errMsg: string = err instanceof Error ? err.message : JSON.stringify(err);
       hilog.warn(DOMAIN, TAG, 'finish ASR failed: %{public}s', errMsg);
       this.isListening = false;
@@ -302,14 +363,18 @@ export class SpeechService {
         this.activeCallbacks.onStateChange(false);
         if (this.latestRecognizedText.length > 0) {
           this.deliverFinalOnce(this.activeCallbacks, this.latestRecognizedText);
+        } else {
+          this.activeCallbacks.onError('未清晰识别到语音，请重试');
         }
       }
     }
   }
 
   public cancelVoiceRecognition(): void {
+    this.clearFinishTimeout();
     this.sessionGeneration += 1;
     this.isStarting = false;
+    this.stopRequestedWhileStarting = false;
     const prevCallbacks: VoiceRecognitionCallbacks | null = this.activeCallbacks;
     const wasListening: boolean = this.isListening;
     if (this.asrEngine !== null && this.currentSessionId.length > 0 && this.isListening) {

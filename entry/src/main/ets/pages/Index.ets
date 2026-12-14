@@ -16,9 +16,11 @@ import { BillRecordItem } from '../components/BillRecordItem';
 import { AddBillSheet, AddSheetMode } from '../components/AddBillSheet';
 import { GlassParticleEffect, ParticlePreset } from '../components/GlassParticleEffect';
 import { MonthSwitcherPill } from '../components/MonthSwitcherPill';
+import { VoicePulseRings } from '../components/VoicePulseRings';
 import { StatisticsPage } from './StatisticsPage';
 import { SettingsPage } from './SettingsPage';
 import { DateUtil, YearMonth } from '../utils/DateUtil';
+import { SpeechService } from '../utils/SpeechService';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'IndexPage';
@@ -50,6 +52,9 @@ struct Index {
   private budgetDialogController: CustomDialogController | null = null;
   private saveBurstDelayTimer: number = -1;
   private saveBurstTimer: number = -1;
+  private fabClickResetTimer: number = -1;
+  private suppressNextFabClick: boolean = false;
+  private isDisappeared: boolean = false;
   private dashboardLoadSeq: number = 0;
 
   // HarmonyOS 7 原生系统级沉浸式光学玻璃材质（触控微形变 + 动态光感反馈）
@@ -69,6 +74,15 @@ struct Index {
     lightEffect: { color: '#FFFFFF' }
   });
 
+  // 长按语音录音态红色光学交互材质
+  private readonly nativeFabRecordingMaterial: uiMaterial.ImmersiveMaterial = new uiMaterial.ImmersiveMaterial({
+    style: uiMaterial.ImmersiveStyle.THIN,
+    materialColor: '#E6EF4444',
+    applyShadow: true,
+    interactive: true,
+    lightEffect: { color: '#FFFFFF' }
+  });
+
   @State private currentTabIndex: number = 0;
   @State private selectedYear: number = new Date().getFullYear();
   @State private selectedMonth: number = new Date().getMonth() + 1;
@@ -77,18 +91,22 @@ struct Index {
   @State private isLoading: boolean = true;
   @State private isAddSheetOpen: boolean = false;
   @State private sheetInitialTab: number = AddSheetMode.DAILY_EXPENSE;
-  @State private sheetAutoStartVoice: boolean = false;
+  @State private sheetInitialVoiceText: string = '';
   @State private editingBill: BillRecord | null = null;
+  @State private isFabVoiceListening: boolean = false;
+  @State private fabMicBreathScale: number = 1.0;
 
   // 记账/报销成功时的原生 ArkUI Particle 欢庆动效状态
   @State private saveBurstId: number = 0;
   @State private showSaveBurst: boolean = false;
 
   aboutToAppear(): void {
+    this.isDisappeared = false;
     this.bootstrapAndLoad();
   }
 
   aboutToDisappear(): void {
+    this.isDisappeared = true;
     if (this.saveBurstDelayTimer !== -1) {
       clearTimeout(this.saveBurstDelayTimer);
       this.saveBurstDelayTimer = -1;
@@ -96,6 +114,14 @@ struct Index {
     if (this.saveBurstTimer !== -1) {
       clearTimeout(this.saveBurstTimer);
       this.saveBurstTimer = -1;
+    }
+    if (this.fabClickResetTimer !== -1) {
+      clearTimeout(this.fabClickResetTimer);
+      this.fabClickResetTimer = -1;
+    }
+    if (this.isFabVoiceListening) {
+      SpeechService.getInstance().cancelVoiceRecognition();
+      this.isFabVoiceListening = false;
     }
     if (this.budgetDialogController !== null) {
       try {
@@ -192,17 +218,123 @@ struct Index {
     }, 30);
   }
 
-  private openAddSheet(initialMode: AddSheetMode, autoVoice: boolean = false): void {
+  private openAddSheet(initialMode: AddSheetMode): void {
     this.editingBill = null;
     this.sheetInitialTab = initialMode;
-    this.sheetAutoStartVoice = autoVoice;
+    this.sheetInitialVoiceText = '';
+    this.isAddSheetOpen = true;
+  }
+
+  private openAddSheetWithVoiceText(voiceText: string): void {
+    this.editingBill = null;
+    this.sheetInitialTab = AddSheetMode.DAILY_EXPENSE;
+    this.sheetInitialVoiceText = voiceText;
     this.isAddSheetOpen = true;
   }
 
   private openEditBillSheet(record: BillRecord): void {
     this.editingBill = record;
-    this.sheetAutoStartVoice = false;
+    this.sheetInitialVoiceText = '';
     this.isAddSheetOpen = true;
+  }
+
+  private stopFabVoiceVisualState(): void {
+    if (!this.isFabVoiceListening && this.fabMicBreathScale === 1.0) {
+      return;
+    }
+    try {
+      this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+        this.isFabVoiceListening = false;
+        this.fabMicBreathScale = 1.0;
+      });
+    } catch (_err) {
+      this.isFabVoiceListening = false;
+      this.fabMicBreathScale = 1.0;
+    }
+  }
+
+  private startFabMicBreathAnimation(): void {
+    try {
+      this.getUIContext().animateTo({
+        duration: 520,
+        iterations: -1,
+        playMode: PlayMode.Alternate,
+        curve: Curve.EaseInOut
+      }, () => {
+        this.fabMicBreathScale = 1.16;
+      });
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  private startFabVoiceRecognition(): void {
+    if (this.isFabVoiceListening) {
+      return;
+    }
+    const hostContext = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (hostContext === undefined) {
+      this.showToast('无法获取应用上下文，暂不可用语音输入');
+      return;
+    }
+
+    try {
+      this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+        this.isFabVoiceListening = true;
+      });
+    } catch (_err) {
+      this.isFabVoiceListening = true;
+    }
+    this.startFabMicBreathAnimation();
+
+    SpeechService.getInstance().startVoiceRecognition(hostContext, {
+      onPartialResult: (_text: string) => {
+        // 长按期间保持界面简洁，松手后统一弹出记账表并回填
+      },
+      onFinalResult: (text: string) => {
+        if (this.isDisappeared) {
+          return;
+        }
+        this.stopFabVoiceVisualState();
+        if (text.trim().length > 0) {
+          this.openAddSheetWithVoiceText(text.trim());
+        } else {
+          this.showToast('未识别到有效语音内容');
+        }
+      },
+      onStateChange: (listening: boolean) => {
+        if (this.isDisappeared) {
+          return;
+        }
+        if (!listening) {
+          this.stopFabVoiceVisualState();
+        }
+      },
+      onError: (message: string) => {
+        if (this.isDisappeared) {
+          return;
+        }
+        this.stopFabVoiceVisualState();
+        this.showToast(message);
+      }
+    });
+  }
+
+  private finishFabVoiceRecognition(): void {
+    if (!this.isFabVoiceListening) {
+      return;
+    }
+    SpeechService.getInstance().stopVoiceRecognition();
+  }
+
+  private scheduleFabClickGuardReset(): void {
+    if (this.fabClickResetTimer !== -1) {
+      clearTimeout(this.fabClickResetTimer);
+    }
+    this.fabClickResetTimer = setTimeout(() => {
+      this.fabClickResetTimer = -1;
+      this.suppressNextFabClick = false;
+    }, 180);
   }
 
   private openBudgetSettingDialog(): void {
@@ -277,7 +409,7 @@ struct Index {
     this.selectedMonth = recordDate.getMonth() + 1;
     this.isAddSheetOpen = false;
     this.editingBill = null;
-    this.sheetAutoStartVoice = false;
+    this.sheetInitialVoiceText = '';
     await this.refreshDashboard();
     this.triggerSaveCelebrationParticles();
     this.showToast('已记一笔');
@@ -290,7 +422,7 @@ struct Index {
     this.selectedMonth = recordDate.getMonth() + 1;
     this.isAddSheetOpen = false;
     this.editingBill = null;
-    this.sheetAutoStartVoice = false;
+    this.sheetInitialVoiceText = '';
     await this.refreshDashboard();
     this.showToast('账单修改已保存');
   }
@@ -302,7 +434,7 @@ struct Index {
     this.selectedMonth = recordDate.getMonth() + 1;
     this.isAddSheetOpen = false;
     this.editingBill = null;
-    this.sheetAutoStartVoice = false;
+    this.sheetInitialVoiceText = '';
     await this.refreshDashboard();
     this.triggerSaveCelebrationParticles();
     if (input.reimbursePrincipal > 0 && input.netSubsidy > 0) {
@@ -407,7 +539,7 @@ struct Index {
       initialTabIndex: this.sheetInitialTab,
       pendingReimbursement: this.dashboard.tripAccount.pendingReimbursement,
       editingBill: this.editingBill,
-      autoStartVoice: this.sheetAutoStartVoice,
+      initialVoiceText: this.sheetInitialVoiceText,
       onSave: async (record: BillRecord) => {
         await this.handleAddBill(record);
       },
@@ -420,7 +552,7 @@ struct Index {
       onClose: () => {
         this.isAddSheetOpen = false;
         this.editingBill = null;
-        this.sheetAutoStartVoice = false;
+        this.sheetInitialVoiceText = '';
       }
     })
   }
@@ -580,7 +712,7 @@ struct Index {
 
             Text(
               this.activeFilter === BillListFilter.ALL
-                ? '点右下角 + 号记账，或长按 + 号直接离线语音记账'
+                ? '点右下角 + 号记账，或按住 + 号直接说话记账'
                 : '切换其他筛选标签，或点击右下角 + 号补记一笔'
             )
               .fontSize(12)
@@ -784,6 +916,10 @@ struct Index {
         })
         .onChange((index: number) => {
           this.currentTabIndex = index;
+          if (index === 2 && this.isFabVoiceListening) {
+            SpeechService.getInstance().cancelVoiceRecognition();
+            this.stopFabVoiceVisualState();
+          }
         })
       }
       .width('100%')
@@ -802,50 +938,88 @@ struct Index {
           .hitTestBehavior(HitTestMode.None)
       }
 
-      // 右下角悬浮圆形「+」记账按钮（支持轻点记账 + 长按直接离线语音记账；设置页自动隐去）
-      Button() {
-        Image($r('app.media.ic_plus'))
-          .width(22)
-          .height(22)
-          .fillColor('#FFFFFF')
+      // 右下角悬浮圆形「+」记账按钮（轻点弹窗记账；长按原地变麦克风+脉冲动效，松手后弹窗回填）
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.isFabVoiceListening) {
+          VoicePulseRings({
+            baseSize: 50,
+            ringRadius: 25,
+            ringColor: '#EF4444',
+            maxScale: 1.85
+          })
+        }
+
+        Button() {
+          Image(this.isFabVoiceListening ? $r('app.media.ic_mic') : $r('app.media.ic_plus'))
+            .width(22)
+            .height(22)
+            .fillColor('#FFFFFF')
+            .scale({
+              x: this.isFabVoiceListening ? this.fabMicBreathScale : 1.0,
+              y: this.isFabVoiceListening ? this.fabMicBreathScale : 1.0
+            })
+        }
+        .type(ButtonType.Circle)
+        .width(50)
+        .height(50)
+        .backgroundColor(this.isFabVoiceListening ? '#EF4444' : '#1677FF')
+        .scale({
+          x: this.isFabVoiceListening ? 1.12 : 1.0,
+          y: this.isFabVoiceListening ? 1.12 : 1.0
+        })
+        .shadow({
+          radius: this.isFabVoiceListening ? 22 : 18,
+          color: this.isFabVoiceListening ? '#59EF4444' : '#4D1677FF',
+          offsetX: 0,
+          offsetY: 7
+        })
+        .systemMaterial(this.isFabVoiceListening ? this.nativeFabRecordingMaterial : this.nativeFabGlassMaterial)
+        .onClick(() => {
+          if (this.suppressNextFabClick) {
+            this.suppressNextFabClick = false;
+            return;
+          }
+          if (this.isFabVoiceListening) {
+            this.finishFabVoiceRecognition();
+            return;
+          }
+          this.openAddSheet(AddSheetMode.DAILY_EXPENSE);
+        })
+        .gesture(
+          LongPressGesture({ duration: 350 })
+            .onAction(() => {
+              this.suppressNextFabClick = true;
+              if (this.dashboard.appSettings.longPressVoiceEnabled) {
+                this.startFabVoiceRecognition();
+              } else {
+                this.openAddSheet(AddSheetMode.DAILY_EXPENSE);
+              }
+            })
+            .onActionEnd(() => {
+              this.finishFabVoiceRecognition();
+              this.scheduleFabClickGuardReset();
+            })
+            .onActionCancel(() => {
+              this.finishFabVoiceRecognition();
+              this.scheduleFabClickGuardReset();
+            })
+        )
+        .bindSheet($$this.isAddSheetOpen, this.buildAddBillSheet(), {
+          height: '82%',
+          dragBar: true,
+          showClose: false,
+          backgroundColor: '#FFFFFF',
+          onDisappear: () => {
+            this.isAddSheetOpen = false;
+            this.editingBill = null;
+            this.sheetInitialVoiceText = '';
+          }
+        })
       }
-      .type(ButtonType.Circle)
       .width(50)
       .height(50)
-      .backgroundColor('#1677FF')
-      .shadow({
-        radius: 18,
-        color: '#4D1677FF',
-        offsetX: 0,
-        offsetY: 7
-      })
-      .systemMaterial(this.nativeFabGlassMaterial)
       .margin({ right: 12, bottom: 18 })
       .visibility(this.currentTabIndex === 2 ? Visibility.Hidden : Visibility.Visible)
-      .onClick(() => {
-        this.openAddSheet(AddSheetMode.DAILY_EXPENSE, false);
-      })
-      .gesture(
-        LongPressGesture({ duration: 420 })
-          .onAction(() => {
-            if (this.dashboard.appSettings.longPressVoiceEnabled) {
-              this.openAddSheet(AddSheetMode.DAILY_EXPENSE, true);
-            } else {
-              this.openAddSheet(AddSheetMode.DAILY_EXPENSE, false);
-            }
-          })
-      )
-      .bindSheet($$this.isAddSheetOpen, this.buildAddBillSheet(), {
-        height: '82%',
-        dragBar: true,
-        showClose: false,
-        backgroundColor: '#FFFFFF',
-        onDisappear: () => {
-          this.isAddSheetOpen = false;
-          this.editingBill = null;
-          this.sheetAutoStartVoice = false;
-        }
-      })
     }
     .width('100%')
     .height('100%')

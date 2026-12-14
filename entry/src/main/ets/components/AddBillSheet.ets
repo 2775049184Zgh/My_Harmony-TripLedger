@@ -12,6 +12,7 @@ import {
 import { DateUtil } from '../utils/DateUtil';
 import { SpeechService } from '../utils/SpeechService';
 import { ParsedVoiceBill, VoiceBillParser } from '../utils/VoiceBillParser';
+import { VoicePulseRings } from './VoicePulseRings';
 
 export enum AddSheetMode {
   DAILY_EXPENSE = 0,
@@ -215,7 +216,7 @@ export struct AddBillSheet {
   @Prop initialTabIndex: number = 0;
   @Prop pendingReimbursement: number = 0;
   @Prop editingBill: BillRecord | null = null;
-  @Prop autoStartVoice: boolean = false;
+  @Prop initialVoiceText: string = '';
   onSave: (bill: BillRecord) => Promise<void> = async (_bill: BillRecord) => {};
   onUpdate: (bill: BillRecord) => Promise<void> = async (_bill: BillRecord) => {};
   onSaveReimbursement: (input: ReimbursementSettlementInput) => Promise<void> =
@@ -231,9 +232,11 @@ export struct AddBillSheet {
   @State private splitStrategy: ReimburseSplitStrategy = ReimburseSplitStrategy.AUTO_OFFSET;
   @State private customPrincipalInput: string = '';
   @State private isVoiceListening: boolean = false;
-  @State private voiceTranscript: string = '';
+  @State private micBreathScale: number = 1.0;
 
-  private autoVoiceTimer: number = -1;
+  private isMicLongPressing: boolean = false;
+  private suppressNextMicClick: boolean = false;
+  private micClickResetTimer: number = -1;
   private isDisappeared: boolean = false;
 
   aboutToAppear(): void {
@@ -279,67 +282,110 @@ export struct AddBillSheet {
       this.splitStrategy = ReimburseSplitStrategy.PURE_SUBSIDY;
     }
     this.syncDefaultCategoryForCurrentTab();
-    if (this.autoStartVoice) {
-      this.autoVoiceTimer = setTimeout(() => {
-        this.autoVoiceTimer = -1;
-        if (!this.isDisappeared) {
-          this.toggleVoiceRecognition();
-        }
-      }, 220);
+    if (this.initialVoiceText.trim().length > 0) {
+      this.applyParsedVoiceText(this.initialVoiceText);
     }
   }
 
   aboutToDisappear(): void {
     this.isDisappeared = true;
-    if (this.autoVoiceTimer !== -1) {
-      clearTimeout(this.autoVoiceTimer);
-      this.autoVoiceTimer = -1;
+    if (this.micClickResetTimer !== -1) {
+      clearTimeout(this.micClickResetTimer);
+      this.micClickResetTimer = -1;
     }
     SpeechService.getInstance().cancelVoiceRecognition();
   }
 
-  private toggleVoiceRecognition(): void {
-    const speechService: SpeechService = SpeechService.getInstance();
-    if (this.isVoiceListening) {
-      speechService.stopVoiceRecognition();
-      return;
+  private setVoiceVisualState(listening: boolean): void {
+    try {
+      this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseOut }, () => {
+        this.isVoiceListening = listening;
+        if (!listening) {
+          this.micBreathScale = 1.0;
+        }
+      });
+    } catch (_err) {
+      this.isVoiceListening = listening;
+      if (!listening) {
+        this.micBreathScale = 1.0;
+      }
     }
 
+    if (listening) {
+      try {
+        this.getUIContext().animateTo({
+          duration: 520,
+          iterations: -1,
+          playMode: PlayMode.Alternate,
+          curve: Curve.EaseInOut
+        }, () => {
+          this.micBreathScale = 1.16;
+        });
+      } catch (_err) {
+        // ignore
+      }
+    }
+  }
+
+  private scheduleMicClickGuardReset(): void {
+    if (this.micClickResetTimer !== -1) {
+      clearTimeout(this.micClickResetTimer);
+    }
+    this.micClickResetTimer = setTimeout(() => {
+      this.micClickResetTimer = -1;
+      this.suppressNextMicClick = false;
+    }, 180);
+  }
+
+  private startVoiceInput(): void {
+    if (this.isVoiceListening) {
+      return;
+    }
     const hostContext = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (hostContext === undefined) {
       this.showToast('无法获取应用上下文，暂不可用语音输入');
       return;
     }
 
-    this.voiceTranscript = '';
-    speechService.startVoiceRecognition(hostContext, {
-      onPartialResult: (text: string) => {
-        if (this.isDisappeared) {
-          return;
-        }
-        this.voiceTranscript = text;
+    this.setVoiceVisualState(true);
+    SpeechService.getInstance().startVoiceRecognition(hostContext, {
+      onPartialResult: (_text: string) => {
+        // 保持界面稳定无多余说明行，识别完成后自动解析回填
       },
       onFinalResult: (text: string) => {
         if (this.isDisappeared) {
           return;
         }
-        this.voiceTranscript = text;
+        this.isMicLongPressing = false;
+        this.setVoiceVisualState(false);
         this.applyParsedVoiceText(text);
       },
       onStateChange: (listening: boolean) => {
         if (this.isDisappeared) {
           return;
         }
-        this.isVoiceListening = listening;
+        if (!listening) {
+          this.isMicLongPressing = false;
+          this.setVoiceVisualState(false);
+        }
       },
       onError: (message: string) => {
         if (this.isDisappeared) {
           return;
         }
-        this.isVoiceListening = false;
+        this.isMicLongPressing = false;
+        this.setVoiceVisualState(false);
         this.showToast(message);
       }
     });
+  }
+
+  private toggleVoiceRecognition(): void {
+    if (this.isVoiceListening) {
+      SpeechService.getInstance().stopVoiceRecognition();
+      return;
+    }
+    this.startVoiceInput();
   }
 
   private applyParsedVoiceText(rawText: string): void {
@@ -889,50 +935,7 @@ export struct AddBillSheet {
         .height(this.getCurrentCategories().length > 4 ? 134 : 66)
       }
 
-      // 4. 日期、备注与离线语音输入栏
-      if (this.isVoiceListening) {
-        Row({ space: 8 }) {
-          Stack() {
-            Image($r('app.media.ic_mic'))
-              .width(15)
-              .height(15)
-              .fillColor('#FFFFFF')
-          }
-          .width(26)
-          .height(26)
-          .borderRadius(13)
-          .backgroundColor('#EF4444')
-
-          Text(
-            this.voiceTranscript.length > 0
-              ? this.voiceTranscript
-              : '正在聆听（离线中文）… 例如“昨天出差打车68块5”'
-          )
-            .layoutWeight(1)
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#0F172A')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-          Text('完成')
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#FFFFFF')
-            .backgroundColor('#1677FF')
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-            .borderRadius(10)
-            .onClick(() => {
-              this.toggleVoiceRecognition();
-            })
-        }
-        .width('100%')
-        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-        .backgroundColor('#EDF4FF')
-        .borderRadius(12)
-        .border({ width: 1, color: '#93C5FD' })
-      }
-
+      // 4. 日期、备注与离线语音输入栏（无多余说明行，语音按钮采用脉冲呼吸动效）
       Row({ space: 8 }) {
         Row({ space: 5 }) {
           Image($r('app.media.ic_calendar'))
@@ -953,14 +956,16 @@ export struct AddBillSheet {
         })
 
         TextInput({
-          placeholder: this.isReimburseMode() ? '备注，如：Q3差旅报销' : '添加备注或右侧语音输入',
+          placeholder: this.isVoiceListening
+            ? '正在聆听...'
+            : (this.isReimburseMode() ? '备注，如：Q3差旅报销' : '添加备注或右侧语音输入'),
           text: this.remark
         })
           .layoutWeight(1)
           .height(38)
           .fontSize(13)
           .placeholderFont({ size: 12 })
-          .placeholderColor('#94A3B8')
+          .placeholderColor(this.isVoiceListening ? '#EF4444' : '#94A3B8')
           .backgroundColor('#F1F5F9')
           .borderRadius(11)
           .maxLength(40)
@@ -968,21 +973,76 @@ export struct AddBillSheet {
             this.remark = val;
           })
 
-        // 系统离线语音记账话筒按钮（@kit.CoreSpeechKit）
-        Stack() {
-          Image($r('app.media.ic_mic'))
-            .width(18)
-            .height(18)
-            .fillColor(this.isVoiceListening ? '#FFFFFF' : '#1677FF')
+        // 系统离线语音记账话筒按钮（支持轻点切换与长按松手，同款脉冲呼吸动效）
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.isVoiceListening) {
+            VoicePulseRings({
+              baseSize: 38,
+              ringRadius: 11,
+              ringColor: '#EF4444',
+              maxScale: 1.55
+            })
+          }
+
+          Stack() {
+            Image($r('app.media.ic_mic'))
+              .width(18)
+              .height(18)
+              .fillColor(this.isVoiceListening ? '#FFFFFF' : '#1677FF')
+              .scale({
+                x: this.isVoiceListening ? this.micBreathScale : 1.0,
+                y: this.isVoiceListening ? this.micBreathScale : 1.0
+              })
+          }
+          .width(38)
+          .height(38)
+          .borderRadius(11)
+          .backgroundColor(this.isVoiceListening ? '#EF4444' : '#EDF4FF')
+          .scale({
+            x: this.isVoiceListening ? 1.08 : 1.0,
+            y: this.isVoiceListening ? 1.08 : 1.0
+          })
+          .border({ width: 0.8, color: this.isVoiceListening ? '#EF4444' : '#BFDBFE' })
+          .shadow({
+            radius: this.isVoiceListening ? 12 : 0,
+            color: this.isVoiceListening ? '#4DEF4444' : '#00000000',
+            offsetX: 0,
+            offsetY: 2
+          })
+          .onClick(() => {
+            if (this.suppressNextMicClick) {
+              this.suppressNextMicClick = false;
+              return;
+            }
+            this.toggleVoiceRecognition();
+          })
+          .gesture(
+            LongPressGesture({ duration: 300 })
+              .onAction(() => {
+                if (!this.isVoiceListening) {
+                  this.isMicLongPressing = true;
+                  this.suppressNextMicClick = true;
+                  this.startVoiceInput();
+                }
+              })
+              .onActionEnd(() => {
+                if (this.isMicLongPressing) {
+                  this.isMicLongPressing = false;
+                  SpeechService.getInstance().stopVoiceRecognition();
+                }
+                this.scheduleMicClickGuardReset();
+              })
+              .onActionCancel(() => {
+                if (this.isMicLongPressing) {
+                  this.isMicLongPressing = false;
+                  SpeechService.getInstance().stopVoiceRecognition();
+                }
+                this.scheduleMicClickGuardReset();
+              })
+          )
         }
         .width(38)
         .height(38)
-        .borderRadius(11)
-        .backgroundColor(this.isVoiceListening ? '#EF4444' : '#EDF4FF')
-        .border({ width: 0.8, color: this.isVoiceListening ? '#EF4444' : '#BFDBFE' })
-        .onClick(() => {
-          this.toggleVoiceRecognition();
-        })
       }
       .width('100%')
 
