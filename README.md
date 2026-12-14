@@ -65,7 +65,7 @@ TripLedger/
 ### 本地运行步骤
 1. 克隆本仓库：
    ```bash
-   git clone git@github.com:2775049184Zgh/-.git
+   git clone git@github.com:2775049184Zgh/My_Harmony-TripLedger.git
    ```
 2. 使用 **DevEco Studio** 打开项目根目录，等待 `ohpm` 与 `hvigor` 自动同步依赖。
 3. 在 DevEco Studio 中打开 `File -> Project Structure -> Signing Configs` 配置你自己的本地调试签名（本地 `.sign/` 目录及证书文件已加入 `.gitignore`，不会被提交到仓库）。
