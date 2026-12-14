@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "纯单机个人记账与出差报销隔离主模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "无后端零联网极简攒钱与出差记账"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "记账"
+    },
+    {
+      "name": "mic_permission_reason",
+      "value": "用于离线语音识别快速记账"
+    }
+  ]
+}

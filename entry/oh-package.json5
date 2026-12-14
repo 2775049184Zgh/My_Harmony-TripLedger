@@ -1,0 +1,10 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "记账（TripLedger）主入口模块：本地账单管理、预算统计、出差报销核销与离线语音记账",
+  "main": "",
+  "author": "2775049184Zgh",
+  "license": "MIT",
+  "dependencies": {}
+}
+

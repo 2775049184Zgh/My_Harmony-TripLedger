@@ -1,0 +1,27 @@
+/node_modules
+/oh_modules
+/local.properties
+/.idea
+**/build
+/.hvigor
+/.preview
+/.sign
+.cxx
+/.clangd
+/.clang-format
+/.clang-tidy
+**/.test
+/.appanalyzer
+
+# Signing certificates & keystores
+*.p12
+*.p7b
+*.cer
+*.csr
+*.jks
+*.keystore
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log
