@@ -160,7 +160,7 @@ export struct BudgetHeaderCard {
 
   private getRemainingProgressValue(): number {
     const ratio: number = this.getRemainingRatio();
-    if (ratio <= 0) {
+    if (ratio < 0) {
       return 100;
     }
     return Math.min(100, Math.max(0, Math.round(ratio * 1000) / 10));

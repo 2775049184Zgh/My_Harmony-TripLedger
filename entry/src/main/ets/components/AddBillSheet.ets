@@ -233,10 +233,16 @@ export struct AddBillSheet {
   @State private isVoiceListening: boolean = false;
   @State private voiceTranscript: string = '';
 
+  private autoVoiceTimer: number = -1;
+  private isDisappeared: boolean = false;
+
   aboutToAppear(): void {
+    this.isDisappeared = false;
     if (this.editingBill !== null) {
       const target: BillRecord = this.editingBill;
-      if (target.scene === BillScene.BUSINESS_TRIP) {
+      if (target.scene === BillScene.TRIP_REIMBURSE) {
+        this.selectedTabIndex = AddSheetMode.TRIP_REIMBURSE;
+      } else if (target.scene === BillScene.BUSINESS_TRIP) {
         this.selectedTabIndex = AddSheetMode.TRIP_EXPENSE;
       } else if (target.scene === BillScene.SAVINGS) {
         this.selectedTabIndex = AddSheetMode.REGULAR_INCOME;
@@ -274,13 +280,21 @@ export struct AddBillSheet {
     }
     this.syncDefaultCategoryForCurrentTab();
     if (this.autoStartVoice) {
-      setTimeout(() => {
-        this.toggleVoiceRecognition();
+      this.autoVoiceTimer = setTimeout(() => {
+        this.autoVoiceTimer = -1;
+        if (!this.isDisappeared) {
+          this.toggleVoiceRecognition();
+        }
       }, 220);
     }
   }
 
   aboutToDisappear(): void {
+    this.isDisappeared = true;
+    if (this.autoVoiceTimer !== -1) {
+      clearTimeout(this.autoVoiceTimer);
+      this.autoVoiceTimer = -1;
+    }
     SpeechService.getInstance().cancelVoiceRecognition();
   }
 
@@ -300,16 +314,28 @@ export struct AddBillSheet {
     this.voiceTranscript = '';
     speechService.startVoiceRecognition(hostContext, {
       onPartialResult: (text: string) => {
+        if (this.isDisappeared) {
+          return;
+        }
         this.voiceTranscript = text;
       },
       onFinalResult: (text: string) => {
+        if (this.isDisappeared) {
+          return;
+        }
         this.voiceTranscript = text;
         this.applyParsedVoiceText(text);
       },
       onStateChange: (listening: boolean) => {
+        if (this.isDisappeared) {
+          return;
+        }
         this.isVoiceListening = listening;
       },
       onError: (message: string) => {
+        if (this.isDisappeared) {
+          return;
+        }
         this.isVoiceListening = false;
         this.showToast(message);
       }
@@ -322,17 +348,19 @@ export struct AddBillSheet {
       return;
     }
     const parsed: ParsedVoiceBill = VoiceBillParser.parse(rawText);
-    if (parsed.isReimburseSettlement) {
-      this.switchTab(AddSheetMode.TRIP_REIMBURSE);
-    } else if (parsed.scene === BillScene.SAVINGS) {
-      this.switchTab(AddSheetMode.REGULAR_INCOME);
-      this.selectedCategory = parsed.category;
-    } else if (parsed.scene === BillScene.BUSINESS_TRIP) {
-      this.switchTab(AddSheetMode.TRIP_EXPENSE);
-      this.selectedCategory = parsed.category;
-    } else {
-      this.switchTab(AddSheetMode.DAILY_EXPENSE);
-      this.selectedCategory = parsed.category;
+    if (!this.isEditingReimburseBill()) {
+      if (parsed.isReimburseSettlement && !this.isEditingMode()) {
+        this.switchTab(AddSheetMode.TRIP_REIMBURSE);
+      } else if (parsed.scene === BillScene.SAVINGS) {
+        this.switchTab(AddSheetMode.REGULAR_INCOME);
+        this.selectedCategory = parsed.category;
+      } else if (parsed.scene === BillScene.BUSINESS_TRIP) {
+        this.switchTab(AddSheetMode.TRIP_EXPENSE);
+        this.selectedCategory = parsed.category;
+      } else if (!parsed.isReimburseSettlement) {
+        this.switchTab(AddSheetMode.DAILY_EXPENSE);
+        this.selectedCategory = parsed.category;
+      }
     }
 
     if (parsed.amount !== null && parsed.amount > 0) {
@@ -342,12 +370,28 @@ export struct AddBillSheet {
     this.remark = parsed.remark;
 
     const amountHint: string = parsed.amount !== null ? ` ¥${formatMoney(parsed.amount)}` : '（请补充金额）';
-    const labelHint: string = parsed.isReimburseSettlement ? '报销到账' : parsed.category;
+    const labelHint: string = this.isEditingReimburseBill()
+      ? '垫付回款'
+      : (parsed.isReimburseSettlement && !this.isEditingMode() ? '报销到账' : this.selectedCategory);
     this.showToast(`语音已填：${labelHint}${amountHint}`);
   }
 
   private isEditingMode(): boolean {
     return this.editingBill !== null;
+  }
+
+  private isEditingReimburseBill(): boolean {
+    return this.editingBill !== null && this.editingBill.scene === BillScene.TRIP_REIMBURSE;
+  }
+
+  private isTabDisabled(index: number): boolean {
+    if (!this.isEditingMode()) {
+      return false;
+    }
+    if (this.isEditingReimburseBill()) {
+      return index !== AddSheetMode.TRIP_REIMBURSE;
+    }
+    return index === AddSheetMode.TRIP_REIMBURSE;
   }
 
   private getCurrentTab(): SheetTabOption {
@@ -380,6 +424,10 @@ export struct AddBillSheet {
   }
 
   private switchTab(index: number): void {
+    if (this.isTabDisabled(index)) {
+      this.showToast(this.isEditingReimburseBill() ? '回款记录仅支持修改金额、日期和备注' : '编辑账单时不支持切换到报销拆分');
+      return;
+    }
     if (this.selectedTabIndex === index) {
       return;
     }
@@ -484,13 +532,17 @@ export struct AddBillSheet {
     this.isSaving = true;
     try {
       if (this.isEditingMode() && this.editingBill !== null) {
+        const isEditingReimburse: boolean = this.editingBill.scene === BillScene.TRIP_REIMBURSE;
         const tab: SheetTabOption = this.getCurrentTab();
+        const safeTab: SheetTabOption = (!isEditingReimburse && tab.mode === AddSheetMode.TRIP_REIMBURSE)
+          ? SHEET_TABS[AddSheetMode.DAILY_EXPENSE]
+          : tab;
         const updatedRecord: BillRecord = {
           id: this.editingBill.id,
           amount: finalAmount,
-          type: this.editingBill.scene === BillScene.TRIP_REIMBURSE ? BillType.INCOME : tab.type,
-          category: this.editingBill.scene === BillScene.TRIP_REIMBURSE ? this.editingBill.category : this.selectedCategory,
-          scene: this.editingBill.scene === BillScene.TRIP_REIMBURSE ? BillScene.TRIP_REIMBURSE : tab.scene,
+          type: isEditingReimburse ? BillType.INCOME : safeTab.type,
+          category: isEditingReimburse ? this.editingBill.category : this.selectedCategory,
+          scene: isEditingReimburse ? BillScene.TRIP_REIMBURSE : safeTab.scene,
           remark: this.remark.trim(),
           recordDate: this.recordTimestamp,
           createTime: this.editingBill.createTime
@@ -662,6 +714,34 @@ export struct AddBillSheet {
     .border({ width: 1, color: '#BAE6FD' })
   }
 
+  @Builder
+  private buildEditReimburseInfoPanel() {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Image($r('app.media.ic_reimburse'))
+          .width(15)
+          .height(15)
+          .fillColor('#0284C7')
+        Text('编辑出差垫付回款记录')
+          .fontSize(13)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#0369A1')
+      }
+      .width('100%')
+
+      Text('修改金额后会自动重新核算待报销垫付余额；如需调整同期拆分的净出差补助，请单独编辑对应补助记录。')
+        .fontSize(11)
+        .lineHeight(17)
+        .fontColor('#475569')
+        .width('100%')
+    }
+    .width('100%')
+    .padding(12)
+    .backgroundColor('#F0F9FF')
+    .borderRadius(14)
+    .border({ width: 1, color: '#BAE6FD' })
+  }
+
   build() {
     Column({ space: 10 }) {
       // 1. 顶部四场景分段控制器 + 关闭按钮
@@ -674,7 +754,11 @@ export struct AddBillSheet {
               .textAlign(TextAlign.Center)
               .fontSize(12)
               .fontWeight(this.selectedTabIndex === index ? FontWeight.Bold : FontWeight.Medium)
-              .fontColor(this.selectedTabIndex === index ? '#FFFFFF' : '#475569')
+              .fontColor(
+                this.selectedTabIndex === index
+                  ? '#FFFFFF'
+                  : (this.isTabDisabled(index) ? '#CBD5E1' : '#475569')
+              )
               .backgroundColor(this.selectedTabIndex === index ? item.accentColor : Color.Transparent)
               .borderRadius(10)
               .onClick(() => {
@@ -706,11 +790,19 @@ export struct AddBillSheet {
       // 2. 金额展示卡片
       Row() {
         Column({ space: 2 }) {
-          Text(this.isReimburseMode() ? '银行卡一次性到账' : this.selectedCategory)
+          Text(
+            this.isEditingReimburseBill()
+              ? this.selectedCategory
+              : (this.isReimburseMode() ? '银行卡一次性到账' : this.selectedCategory)
+          )
             .fontSize(13)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.getCurrentTab().accentColor)
-          Text(this.isReimburseMode() ? '自动拆分垫付本金与净补助' : this.getCurrentTab().label)
+          Text(
+            this.isEditingReimburseBill()
+              ? '编辑垫付回款金额与日期'
+              : (this.isReimburseMode() ? '自动拆分垫付本金与净补助' : this.getCurrentTab().label)
+          )
             .fontSize(11)
             .fontColor('#64748B')
         }
@@ -749,7 +841,9 @@ export struct AddBillSheet {
       .borderRadius(14)
 
       // 3. 分类网格 或 报销智能拆分面板
-      if (this.isReimburseMode()) {
+      if (this.isEditingReimburseBill()) {
+        this.buildEditReimburseInfoPanel()
+      } else if (this.isReimburseMode()) {
         this.buildReimburseSplitPanel()
       } else {
         Grid() {

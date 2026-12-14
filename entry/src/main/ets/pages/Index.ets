@@ -7,7 +7,8 @@ import {
   BillType,
   DailyBillGroup,
   ReimbursementSettlementInput,
-  formatMoney
+  formatMoney,
+  roundMoney
 } from '../model/BillModel';
 import { BillViewModel, MonthlyDashboardData } from '../viewmodel/BillViewModel';
 import { BudgetHeaderCard, BudgetSettingDialog } from '../components/BudgetHeaderCard';
@@ -47,7 +48,9 @@ struct Index {
   private viewModel: BillViewModel = BillViewModel.getInstance();
   private tabsController: TabsController = new TabsController();
   private budgetDialogController: CustomDialogController | null = null;
+  private saveBurstDelayTimer: number = -1;
   private saveBurstTimer: number = -1;
+  private dashboardLoadSeq: number = 0;
 
   // HarmonyOS 7 原生系统级沉浸式光学玻璃材质（触控微形变 + 动态光感反馈）
   private readonly nativeTabGlassMaterial: uiMaterial.ImmersiveMaterial = new uiMaterial.ImmersiveMaterial({
@@ -86,9 +89,21 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    if (this.saveBurstDelayTimer !== -1) {
+      clearTimeout(this.saveBurstDelayTimer);
+      this.saveBurstDelayTimer = -1;
+    }
     if (this.saveBurstTimer !== -1) {
       clearTimeout(this.saveBurstTimer);
       this.saveBurstTimer = -1;
+    }
+    if (this.budgetDialogController !== null) {
+      try {
+        this.budgetDialogController.close();
+      } catch (_err) {
+        // ignore
+      }
+      this.budgetDialogController = null;
     }
   }
 
@@ -110,11 +125,20 @@ struct Index {
   }
 
   private async refreshDashboard(): Promise<void> {
+    const reqSeq: number = ++this.dashboardLoadSeq;
+    const targetYear: number = this.selectedYear;
+    const targetMonth: number = this.selectedMonth;
     try {
       const data: MonthlyDashboardData =
-        await this.viewModel.loadMonthlyDashboard(this.selectedYear, this.selectedMonth);
+        await this.viewModel.loadMonthlyDashboard(targetYear, targetMonth);
+      if (reqSeq !== this.dashboardLoadSeq) {
+        return;
+      }
       this.dashboard = data;
     } catch (err) {
+      if (reqSeq !== this.dashboardLoadSeq) {
+        return;
+      }
       const errMsg: string = err instanceof Error ? err.message : '加载账单失败';
       hilog.error(DOMAIN, TAG, 'refreshDashboard failed: %{public}s', errMsg);
       this.showToast(errMsg);
@@ -148,12 +172,18 @@ struct Index {
   }
 
   private triggerSaveCelebrationParticles(): void {
+    if (this.saveBurstDelayTimer !== -1) {
+      clearTimeout(this.saveBurstDelayTimer);
+      this.saveBurstDelayTimer = -1;
+    }
     if (this.saveBurstTimer !== -1) {
       clearTimeout(this.saveBurstTimer);
+      this.saveBurstTimer = -1;
     }
     this.showSaveBurst = false;
     this.saveBurstId += 1;
-    setTimeout(() => {
+    this.saveBurstDelayTimer = setTimeout(() => {
+      this.saveBurstDelayTimer = -1;
       this.showSaveBurst = true;
       this.saveBurstTimer = setTimeout(() => {
         this.showSaveBurst = false;
@@ -176,6 +206,13 @@ struct Index {
   }
 
   private openBudgetSettingDialog(): void {
+    if (this.budgetDialogController !== null) {
+      try {
+        this.budgetDialogController.close();
+      } catch (_err) {
+        // ignore
+      }
+    }
     this.budgetDialogController = new CustomDialogController({
       builder: BudgetSettingDialog({
         currentBudget: this.dashboard.budgetLimit,
@@ -308,13 +345,29 @@ struct Index {
         }
       }
       if (matched.length > 0) {
+        let dailyExpenseSum: number = 0;
+        let tripExpenseSum: number = 0;
+        let reimburseSum: number = 0;
+        let incomeSum: number = 0;
+        for (let k = 0; k < matched.length; k++) {
+          const item: BillRecord = matched[k];
+          if (item.type === BillType.INCOME && item.scene === BillScene.SAVINGS) {
+            incomeSum = roundMoney(incomeSum + item.amount);
+          } else if (item.type === BillType.INCOME && item.scene === BillScene.TRIP_REIMBURSE) {
+            reimburseSum = roundMoney(reimburseSum + item.amount);
+          } else if (item.type === BillType.EXPENSE && item.scene === BillScene.BUSINESS_TRIP) {
+            tripExpenseSum = roundMoney(tripExpenseSum + item.amount);
+          } else {
+            dailyExpenseSum = roundMoney(dailyExpenseSum + item.amount);
+          }
+        }
         filtered.push({
           dateKey: group.dateKey,
           dateLabel: group.dateLabel,
-          dailyExpenseSum: group.dailyExpenseSum,
-          tripExpenseSum: group.tripExpenseSum,
-          reimburseSum: group.reimburseSum,
-          incomeSum: group.incomeSum,
+          dailyExpenseSum,
+          tripExpenseSum,
+          reimburseSum,
+          incomeSum,
           records: matched
         });
       }
@@ -556,7 +609,9 @@ struct Index {
                   }
                 }
               })
-            }, (item: BillRecord) => `${item.id ?? item.createTime}_${item.amount}_${item.category}_${item.scene}_${item.remark}`)
+            }, (item: BillRecord) =>
+              `${item.id ?? item.createTime}_${item.type}_${item.amount}_${item.category}_${item.scene}_${item.recordDate}_${item.remark}`
+            )
           }
           .divider({
             strokeWidth: 0.5,

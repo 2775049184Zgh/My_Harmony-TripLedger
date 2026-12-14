@@ -75,24 +75,86 @@ export class BillViewModel {
 
   public async loadMonthlyDashboard(year: number, month: number): Promise<MonthlyDashboardData> {
     try {
-      const budgetLimit: number = await this.prefHelper.getMonthlyDailyBudget();
-      const savingsRateTarget: number = await this.prefHelper.getSavingsRateTarget();
-      const summary: MonthlySummary = await this.rdbHelper.getMonthlySummary(year, month);
-      const tripAccount: TripReimburseAccountSummary = await this.rdbHelper.getTripAccountSummary(year);
-      const annualSavings: AnnualSavingsSummary = await this.rdbHelper.getAnnualSavingsSummary(year);
-      const bills: BillRecord[] = await this.rdbHelper.queryBillsByMonth(year, month);
-      const dailyCategoryRanking: CategoryStat[] =
-        await this.rdbHelper.getCategoryRanking(year, month, BillScene.DAILY);
-      const tripCategoryRanking: CategoryStat[] =
-        await this.rdbHelper.getCategoryRanking(year, month, BillScene.BUSINESS_TRIP);
-      const yearDailyCategoryRanking: CategoryStat[] =
-        await this.rdbHelper.getAnnualCategoryRanking(year, BillScene.DAILY);
-      const yearTripCategoryRanking: CategoryStat[] =
-        await this.rdbHelper.getAnnualCategoryRanking(year, BillScene.BUSINESS_TRIP);
-      const annualMonthlyTrend: MonthlyTrendPoint[] =
-        await this.rdbHelper.getAnnualMonthlyTrend(year);
-      const allTimeBillCount: number = await this.rdbHelper.getTotalBillCount();
-      const appSettings: AppSettings = await this.prefHelper.getAppSettings();
+      let budgetLimit: number = DEFAULT_MONTHLY_DAILY_BUDGET;
+      let savingsRateTarget: number = DEFAULT_SAVINGS_RATE_TARGET;
+      let summary: MonthlySummary = {
+        dailyExpense: 0,
+        tripExpense: 0,
+        tripReimbursed: 0,
+        salaryIncome: 0,
+        tripSubsidyIncome: 0,
+        otherIncome: 0,
+        totalIncome: 0
+      };
+      let tripAccount: TripReimburseAccountSummary = {
+        totalTripExpense: 0,
+        totalTripReimbursed: 0,
+        pendingReimbursement: 0,
+        yearTripExpense: 0,
+        yearTripReimbursed: 0,
+        yearTripSubsidy: 0
+      };
+      let annualSavings: AnnualSavingsSummary = {
+        year,
+        yearDailyExpense: 0,
+        yearSalaryIncome: 0,
+        yearTripSubsidy: 0,
+        yearOtherIncome: 0,
+        yearRealIncome: 0,
+        yearNetBalance: 0,
+        yearSavingsRate: null
+      };
+      let bills: BillRecord[] = [];
+      let dailyCategoryRanking: CategoryStat[] = [];
+      let tripCategoryRanking: CategoryStat[] = [];
+      let yearDailyCategoryRanking: CategoryStat[] = [];
+      let yearTripCategoryRanking: CategoryStat[] = [];
+      let annualMonthlyTrend: MonthlyTrendPoint[] = [];
+      let allTimeBillCount: number = 0;
+      let appSettings: AppSettings = { longPressVoiceEnabled: true };
+
+      const tasks: Promise<void>[] = [
+        this.prefHelper.getMonthlyDailyBudget().then((val: number) => {
+          budgetLimit = val;
+        }),
+        this.prefHelper.getSavingsRateTarget().then((val: number) => {
+          savingsRateTarget = val;
+        }),
+        this.rdbHelper.getMonthlySummary(year, month).then((val: MonthlySummary) => {
+          summary = val;
+        }),
+        this.rdbHelper.getTripAccountSummary(year).then((val: TripReimburseAccountSummary) => {
+          tripAccount = val;
+        }),
+        this.rdbHelper.getAnnualSavingsSummary(year).then((val: AnnualSavingsSummary) => {
+          annualSavings = val;
+        }),
+        this.rdbHelper.queryBillsByMonth(year, month).then((val: BillRecord[]) => {
+          bills = val;
+        }),
+        this.rdbHelper.getCategoryRanking(year, month, BillScene.DAILY).then((val: CategoryStat[]) => {
+          dailyCategoryRanking = val;
+        }),
+        this.rdbHelper.getCategoryRanking(year, month, BillScene.BUSINESS_TRIP).then((val: CategoryStat[]) => {
+          tripCategoryRanking = val;
+        }),
+        this.rdbHelper.getAnnualCategoryRanking(year, BillScene.DAILY).then((val: CategoryStat[]) => {
+          yearDailyCategoryRanking = val;
+        }),
+        this.rdbHelper.getAnnualCategoryRanking(year, BillScene.BUSINESS_TRIP).then((val: CategoryStat[]) => {
+          yearTripCategoryRanking = val;
+        }),
+        this.rdbHelper.getAnnualMonthlyTrend(year).then((val: MonthlyTrendPoint[]) => {
+          annualMonthlyTrend = val;
+        }),
+        this.rdbHelper.getTotalBillCount().then((val: number) => {
+          allTimeBillCount = val;
+        }),
+        this.prefHelper.getAppSettings().then((val: AppSettings) => {
+          appSettings = val;
+        })
+      ];
+      await Promise.all(tasks);
 
       const safeBudget: number = budgetLimit > 0 ? budgetLimit : DEFAULT_MONTHLY_DAILY_BUDGET;
       const remainingBudget: number = roundMoney(safeBudget - summary.dailyExpense);

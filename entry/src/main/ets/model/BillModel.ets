@@ -185,7 +185,9 @@ export function roundMoney(value: number): number {
   if (!Number.isFinite(value)) {
     return 0;
   }
-  return Math.round(value * 100) / 100;
+  const sign: number = value < 0 ? -1 : 1;
+  const rounded: number = Math.round((Math.abs(value) + Number.EPSILON) * 100) / 100;
+  return rounded === 0 ? 0 : sign * rounded;
 }
 
 export function formatMoney(value: number): string {

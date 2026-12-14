@@ -56,5 +56,6 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     hilog.info(DOMAIN, TAG, 'Ability onBackground');
+    SpeechService.getInstance().cancelVoiceRecognition();
   }
 }

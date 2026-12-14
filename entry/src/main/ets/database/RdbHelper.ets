@@ -118,8 +118,37 @@ export class RdbHelper {
   }
 
   public async insertBillsBatch(bills: BillRecord[]): Promise<void> {
-    for (let i = 0; i < bills.length; i++) {
-      await this.insertBill(bills[i]);
+    if (bills.length === 0) {
+      return;
+    }
+    const store: relationalStore.RdbStore = await this.ensureStore();
+    store.beginTransaction();
+    try {
+      for (let i = 0; i < bills.length; i++) {
+        const bill: BillRecord = bills[i];
+        const valueBucket: relationalStore.ValuesBucket = {
+          'amount': roundMoney(bill.amount),
+          'type': bill.type,
+          'category': bill.category,
+          'scene': bill.scene,
+          'remark': bill.remark,
+          'record_date': bill.recordDate,
+          'create_time': bill.createTime
+        };
+        await store.insert(TABLE_BILL_RECORDS, valueBucket);
+      }
+      store.commit();
+      hilog.info(DOMAIN, TAG, 'Inserted %{public}d bills in transaction.', bills.length);
+    } catch (err) {
+      try {
+        store.rollBack();
+      } catch (rbErr) {
+        const rbMsg: string = rbErr instanceof Error ? rbErr.message : JSON.stringify(rbErr);
+        hilog.error(DOMAIN, TAG, 'insertBillsBatch rollBack failed: %{public}s', rbMsg);
+      }
+      const errMsg: string = err instanceof Error ? err.message : JSON.stringify(err);
+      hilog.error(DOMAIN, TAG, 'insertBillsBatch failed: %{public}s', errMsg);
+      throw new Error(`批量写入账单失败: ${errMsg}`);
     }
   }
 

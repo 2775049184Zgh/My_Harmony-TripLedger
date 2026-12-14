@@ -192,6 +192,12 @@ export struct StatisticsPage {
       : this.dashboard.summary.dailyExpense;
   }
 
+  private getActiveOtherIncome(): number {
+    return this.isYearMode()
+      ? this.dashboard.annualSavings.yearOtherIncome
+      : this.dashboard.summary.otherIncome;
+  }
+
   private isSavingsGoalReached(): boolean {
     const rate: number | null = this.getActiveSavingsRate();
     return rate !== null && rate >= this.dashboard.savingsRateTarget;
@@ -303,7 +309,25 @@ export struct StatisticsPage {
     return Math.max(6, Math.round((val / maxVal) * 76));
   }
 
+  aboutToDisappear(): void {
+    if (this.targetDialogController !== null) {
+      try {
+        this.targetDialogController.close();
+      } catch (_err) {
+        // ignore
+      }
+      this.targetDialogController = null;
+    }
+  }
+
   private openSavingsTargetDialog(): void {
+    if (this.targetDialogController !== null) {
+      try {
+        this.targetDialogController.close();
+      } catch (_err) {
+        // ignore
+      }
+    }
     this.targetDialogController = new CustomDialogController({
       builder: SavingsTargetDialog({
         currentTarget: this.dashboard.savingsRateTarget,
@@ -501,10 +525,8 @@ export struct StatisticsPage {
           }
           .width('100%')
 
-          if (this.getActiveIncomeTotal() > (this.getActiveSalaryTotal() + this.getActiveSubsidyTotal())) {
-            Text(
-              `含其他奖金/收入 ¥${formatMoney(this.getActiveIncomeTotal() - this.getActiveSalaryTotal() - this.getActiveSubsidyTotal())}`
-            )
+          if (this.getActiveOtherIncome() > 0) {
+            Text(`含其他奖金/收入 ¥${formatMoney(this.getActiveOtherIncome())}`)
               .fontSize(11)
               .fontColor('#94A3B8')
               .width('100%')

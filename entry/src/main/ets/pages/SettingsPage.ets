@@ -204,7 +204,9 @@ export struct SettingsPage {
             '系统离线语音识别，松开自动解析填表',
             this.dashboard.appSettings.longPressVoiceEnabled,
             (checked: boolean) => {
-              this.onToggleLongPressVoice(checked);
+              if (checked !== this.dashboard.appSettings.longPressVoiceEnabled) {
+                this.onToggleLongPressVoice(checked);
+              }
             }
           )
         }

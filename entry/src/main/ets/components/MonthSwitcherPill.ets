@@ -137,7 +137,25 @@ export struct MonthSwitcherPill {
   @State private labelOffsetX: number = 0;
   @State private labelOpacity: number = 1;
 
+  aboutToDisappear(): void {
+    if (this.pickerController !== null) {
+      try {
+        this.pickerController.close();
+      } catch (_err) {
+        // ignore
+      }
+      this.pickerController = null;
+    }
+  }
+
   private openMonthPicker(): void {
+    if (this.pickerController !== null) {
+      try {
+        this.pickerController.close();
+      } catch (_err) {
+        // ignore
+      }
+    }
     this.pickerController = new CustomDialogController({
       builder: MonthPickerDialog({
         selectedYear: this.selectedYear,

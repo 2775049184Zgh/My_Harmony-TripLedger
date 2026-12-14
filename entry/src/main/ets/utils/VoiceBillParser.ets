@@ -154,14 +154,39 @@ export class VoiceBillParser {
   }
 
   /**
-   * 提取金额：同时支持阿拉伯数字（如 68.5 / 32块5 / 8500元）与中文口语数字（如 三十二块五 / 一百五 / 一万五）
+   * 清理日期、时刻、序号及常见非金额量词中的数字干扰
+   */
+  private static stripNonAmountNumbers(text: string): string {
+    let cleaned: string = text;
+    // 1. 阿拉伯日期：2026年12月13日 / 12月13号 / 2026年 / 12月份 / 15号
+    cleaned = cleaned.replace(/\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]/g, ' ');
+    cleaned = cleaned.replace(/\d{1,2}\s*月\s*\d{1,2}\s*[日号]/g, ' ');
+    cleaned = cleaned.replace(/\d{4}\s*年/g, ' ');
+    cleaned = cleaned.replace(/\d{1,2}\s*月份?/g, ' ');
+    cleaned = cleaned.replace(/\d{1,2}\s*[日号]/g, ' ');
+    // 2. 中文日期：十二月十三号 / 十二月
+    cleaned = cleaned.replace(/[一二三四五六七八九十]{1,3}\s*月(?:\s*[一二三四五六七八九十]{1,3}\s*[日号])?/g, ' ');
+    // 3. 时刻：下午3点半 / 3点15分 / 14:30 / 晚上八点半
+    cleaned = cleaned.replace(/\d{1,2}\s*[:：]\s*\d{2}/g, ' ');
+    cleaned = cleaned.replace(/\d{1,2}\s*点(?:半|\s*\d{1,2}\s*分?|钟)?/g, ' ');
+    cleaned = cleaned.replace(/[零一二两三四五六七八九十]{1,3}\s*点(?:半|[零一二三四五六七八九十]{1,3}\s*分?|钟)?/g, ' ');
+    // 4. 序号与常见非金额量词：第1次 / 2杯 / 一杯 / 3晚 / 5公斤
+    cleaned = cleaned.replace(/第\s*(?:\d+|[一二三四五六七八九十]+)/g, ' ');
+    cleaned = cleaned.replace(
+      /(?:\d+(?:\.\d+)?|[一二两三四五六七八九十]+)\s*(?:杯|个|份|件|瓶|盒|袋|斤|克|千克|公斤|公里|米|张|次|趟|晚|天|小时|分钟|秒|人|位|碗|盘|串|支|双|套|箱|包|本|台|辆|把|条|只|根|片|颗|粒|顿|周|年)/g,
+      ' '
+    );
+    return cleaned;
+  }
+
+  /**
+   * 提取金额：同时支持阿拉伯数字（如 68.5 / 32块5 / 1万5 / 8500元）与中文口语数字（如 三十二块五 / 一百五 / 一万五）
    */
   public static extractAmount(text: string): number | null {
-    // 剔除日期数字干扰（如 12月13日 / 12月13号）
-    const noDateText: string = text.replace(/\d{1,2}\s*月\s*\d{1,2}\s*[日号]/g, ' ');
+    const cleanedText: string = VoiceBillParser.stripNonAmountNumbers(text);
 
     // 情况 1：阿拉伯数字 + 块/元 + 角（如 32块5 / 32元5角）
-    const colloquialArabic = noDateText.match(/(\d+)\s*[块元]\s*(\d)(?:\s*[角毛])?/);
+    const colloquialArabic = cleanedText.match(/(\d+)\s*[块元]\s*(\d)(?:\s*[角毛])?/);
     if (colloquialArabic !== null && colloquialArabic.length >= 3) {
       const yuan: number = Number.parseInt(colloquialArabic[1], 10);
       const jiao: number = Number.parseInt(colloquialArabic[2], 10);
@@ -170,48 +195,83 @@ export class VoiceBillParser {
       }
     }
 
-    // 情况 2：阿拉伯数字 + 万 / 千 / 百（如 1.5万）
-    const arabicUnit = noDateText.match(/(\d+(?:\.\d{1,2})?)\s*([万千百])/);
+    // 情况 2：阿拉伯数字 + 万 / 千 / 百（如 1.5万 / 1万5 / 2千3）
+    const arabicUnit = cleanedText.match(/(\d+(?:\.\d{1,2})?)\s*([万千百])(?:\s*(\d))?/);
     if (arabicUnit !== null && arabicUnit.length >= 3) {
-      const base: number = Number.parseFloat(arabicUnit[1]);
+      const baseStr: string = arabicUnit[1];
+      const base: number = Number.parseFloat(baseStr);
       const unitChar: string = arabicUnit[2];
       const multiplier: number = unitChar === '万' ? 10000 : (unitChar === '千' ? 1000 : 100);
       if (Number.isFinite(base) && base > 0) {
-        return roundMoney(base * multiplier);
+        let total: number = base * multiplier;
+        const tailDigitStr: string | undefined = arabicUnit[3];
+        if (!baseStr.includes('.') && tailDigitStr !== undefined && tailDigitStr.length > 0) {
+          const tailDigit: number = Number.parseInt(tailDigitStr, 10);
+          if (Number.isFinite(tailDigit) && tailDigit > 0) {
+            total += tailDigit * (multiplier / 10);
+          }
+        }
+        return roundMoney(total);
       }
     }
 
-    // 情况 3：标准阿拉伯数字（如 68.5 / 8500）
-    const arabicPlain = noDateText.match(/\d+(?:\.\d{1,2})?/);
-    if (arabicPlain !== null && arabicPlain.length > 0) {
-      const parsed: number = Number.parseFloat(arabicPlain[0]);
+    // 情况 3：阿拉伯数字 + 块/元（如 68.5元 / 8500块）
+    const arabicWithCurrency = cleanedText.match(/(\d+(?:\.\d{1,2})?)\s*[块元]/);
+    if (arabicWithCurrency !== null && arabicWithCurrency.length >= 2) {
+      const parsed: number = Number.parseFloat(arabicWithCurrency[1]);
       if (Number.isFinite(parsed) && parsed > 0) {
         return roundMoney(parsed);
       }
     }
 
-    // 情况 4：中文口语数字（如 三十二块五 / 一百五 / 两千三 / 九块九）
-    return VoiceBillParser.parseChineseAmount(noDateText);
+    // 情况 4：中文口语带货币单位（如 三十二块五 / 九块九）
+    const cnCurrencyVal: number | null = VoiceBillParser.parseChineseCurrencyAmount(cleanedText);
+    if (cnCurrencyVal !== null) {
+      return cnCurrencyVal;
+    }
+
+    // 情况 5：标准阿拉伯数字（优先取句末最后出现的金额数字，如 68.5 / 8500）
+    const arabicPlainAll: RegExpMatchArray | null = cleanedText.match(/\d+(?:\.\d{1,2})?/g);
+    if (arabicPlainAll !== null && arabicPlainAll.length > 0) {
+      for (let i = arabicPlainAll.length - 1; i >= 0; i--) {
+        const parsed: number = Number.parseFloat(arabicPlainAll[i]);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return roundMoney(parsed);
+        }
+      }
+    }
+
+    // 情况 6：纯中文口语数字（如 一百五 / 两千三 / 三十五）
+    return VoiceBillParser.parseChinesePlainAmount(cleanedText);
   }
 
-  private static parseChineseAmount(text: string): number | null {
+  private static parseChineseCurrencyAmount(text: string): number | null {
     const cnYuanJiao = text.match(/([零一二两三四五六七八九十百千万点]+)\s*[块元]\s*([零一二三四五六七八九])?/);
     if (cnYuanJiao !== null && cnYuanJiao.length >= 2) {
       const mainVal: number | null = VoiceBillParser.chineseNumberToFloat(cnYuanJiao[1]);
       if (mainVal !== null && mainVal > 0) {
         let jiaoVal: number = 0;
         if (cnYuanJiao[2] !== undefined && cnYuanJiao[2].length > 0) {
-          jiaoVal = VoiceBillParser.cnDigit(cnYuanJiao[2]) * 0.1;
+          const digit: number = VoiceBillParser.cnDigit(cnYuanJiao[2]);
+          if (digit >= 0) {
+            jiaoVal = digit * 0.1;
+          }
         }
         return roundMoney(mainVal + jiaoVal);
       }
     }
+    return null;
+  }
 
-    const cnPlain = text.match(/[一二两三四五六七八九十百千万][零一二两三四五六七八九十百千万点]*/);
-    if (cnPlain !== null && cnPlain.length > 0) {
-      const parsed: number | null = VoiceBillParser.chineseNumberToFloat(cnPlain[0]);
-      if (parsed !== null && parsed > 0) {
-        return roundMoney(parsed);
+  private static parseChinesePlainAmount(text: string): number | null {
+    const cnPlainAll: RegExpMatchArray | null =
+      text.match(/[一二两三四五六七八九十百千万][零一二两三四五六七八九十百千万点]*/g);
+    if (cnPlainAll !== null && cnPlainAll.length > 0) {
+      for (let i = cnPlainAll.length - 1; i >= 0; i--) {
+        const parsed: number | null = VoiceBillParser.chineseNumberToFloat(cnPlainAll[i]);
+        if (parsed !== null && parsed > 0) {
+          return roundMoney(parsed);
+        }
       }
     }
     return null;
@@ -317,12 +377,31 @@ export class VoiceBillParser {
     if (text.includes('昨天')) {
       return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, now.getHours(), now.getMinutes()).getTime();
     }
-    const mdMatch = text.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/);
-    if (mdMatch !== null && mdMatch.length >= 3) {
-      const m: number = Number.parseInt(mdMatch[1], 10);
-      const d: number = Number.parseInt(mdMatch[2], 10);
-      if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-        return new Date(now.getFullYear(), m - 1, d, now.getHours(), now.getMinutes()).getTime();
+    const ymdMatch = text.match(/(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/);
+    if (ymdMatch !== null && ymdMatch.length >= 4) {
+      const explicitYearStr: string | undefined = ymdMatch[1];
+      const m: number = Number.parseInt(ymdMatch[2], 10);
+      const d: number = Number.parseInt(ymdMatch[3], 10);
+      if (m >= 1 && m <= 12 && d >= 1) {
+        let targetYear: number = explicitYearStr !== undefined && explicitYearStr.length === 4
+          ? Number.parseInt(explicitYearStr, 10)
+          : now.getFullYear();
+
+        if (explicitYearStr === undefined) {
+          const tentativeDays: number = new Date(targetYear, m, 0).getDate();
+          if (d <= tentativeDays) {
+            const tentativeTs: number = new Date(targetYear, m - 1, d, now.getHours(), now.getMinutes()).getTime();
+            const sixtyDaysMs: number = 60 * 24 * 60 * 60 * 1000;
+            if (tentativeTs - now.getTime() > sixtyDaysMs) {
+              targetYear -= 1;
+            }
+          }
+        }
+
+        const daysInMonth: number = new Date(targetYear, m, 0).getDate();
+        if (d <= daysInMonth && targetYear >= 2000 && targetYear <= 2099) {
+          return new Date(targetYear, m - 1, d, now.getHours(), now.getMinutes()).getTime();
+        }
       }
     }
     return now.getTime();

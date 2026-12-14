@@ -30,14 +30,30 @@ export interface CsvExportResult {
 
 export class CsvExportUtil {
   /**
-   * 转义单个 CSV 字段，避免逗号、双引号或换行破坏表格结构
+   * 转义单个 CSV 字段：
+   * 1. 防范电子表格公式注入（首字符为 =, +, -, @, \t, \r 时前置单引号中和）
+   * 2. 包含逗号、双引号或换行时使用双引号包裹并转义内部双引号
    */
   public static escapeCsvField(raw: string): string {
-    if (raw.includes(',') || raw.includes('"') || raw.includes('\n') || raw.includes('\r')) {
-      const escaped: string = raw.replace(/"/g, '""');
+    let safeText: string = raw;
+    if (safeText.length > 0) {
+      const firstChar: string = safeText.charAt(0);
+      if (
+        firstChar === '=' ||
+        firstChar === '+' ||
+        firstChar === '-' ||
+        firstChar === '@' ||
+        firstChar === '\t' ||
+        firstChar === '\r'
+      ) {
+        safeText = `'${safeText}`;
+      }
+    }
+    if (safeText.includes(',') || safeText.includes('"') || safeText.includes('\n') || safeText.includes('\r')) {
+      const escaped: string = safeText.replace(/"/g, '""');
       return `"${escaped}"`;
     }
-    return raw;
+    return safeText;
   }
 
   /**
