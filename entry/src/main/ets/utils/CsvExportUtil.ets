@@ -120,8 +120,8 @@ export class CsvExportUtil {
 
     let file: fileIo.File | null = null;
     try {
-      file = fileIo.openSync(targetUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(file.fd, csvContent);
+      file = await fileIo.open(targetUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      await fileIo.write(file.fd, csvContent);
       hilog.info(DOMAIN, TAG, 'Exported %{public}d bills to CSV successfully.', bills.length);
       return {
         status: CsvExportStatus.SUCCESS,
@@ -139,7 +139,7 @@ export class CsvExportUtil {
     } finally {
       if (file !== null) {
         try {
-          fileIo.closeSync(file);
+          await fileIo.close(file);
         } catch (closeErr) {
           const errMsg: string = closeErr instanceof Error ? closeErr.message : JSON.stringify(closeErr);
           hilog.error(DOMAIN, TAG, 'Failed to close exported file: %{public}s', errMsg);
